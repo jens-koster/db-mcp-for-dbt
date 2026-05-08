@@ -1,0 +1,36 @@
+{#- Jinja template for a dbt staging model.
+    Rendered by StageModelRenderer; outputs a dbt SQL file with its own dbt Jinja intact.
+    Context vars: source_name (str), relation_name (str),
+                  source_columns (list[str]), target_columns (list[str] | None).
+    If target_columns is None, source_columns are used as-is (skeleton mode).
+-#}
+{%- set targets = target_columns if target_columns is not none else source_columns -%}
+{%- set pairs = zip(source_columns, targets) | list -%}
+with source as (
+
+    select
+        {{ source_columns | join(',\n        ') }}
+
+    from {{ '{{' }} source('{{ source_name }}', '{{ relation_name }}') {{ '}}' }}
+
+),
+
+renamed as (
+
+    select
+        {{ pairs | map('join', ' as ') | join(',\n        ') }}
+
+    from source
+
+),
+
+final as (
+
+    select
+        {{ targets | join(',\n        ') }}
+
+    from renamed
+
+)
+
+select * from final

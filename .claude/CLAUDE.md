@@ -2,7 +2,7 @@
 
 MCP server (future CLI) exposing Dremio schema info and dbt staging model generation to GitHub Copilot. End users are analytics engineers.
 
-Dremio has no traditional databases — only schemas (nested to any depth), tables, and views.
+Dremio schemas are treated like any other database but schema names can contain dots. The dbt naming convention is used: top-level schema = **database**, tables/views = **relations**. If a relation is directly under the top-level schema, schema = `None`; dbt configs use `"no_schema"` as a substitute when a value is required.
 
 > If scope grows to unrelated concerns, consider splitting into multiple MCP servers.
 
@@ -30,10 +30,12 @@ Dremio has no traditional databases — only schemas (nested to any depth), tabl
 
 ### `get_objects(path=None, resource_type=None)`
 
-Lists objects in the Dremio hierarchy.
+Lists immediate children at the given path level.
 
-- `path`: dot-separated (e.g. `schema.subschema`); `None` = root
-- `resource_type`: `None` = all; `schema` = folders only; `table` = tables; `view` = views; `relation` = tables+views
+- `path`: dot-separated (e.g. `database.schema`); `None` = top-level databases
+- `resource_type`: `None` = all; `schema` = sub-schemas only; `table` = tables; `view` = views; `relation` = tables+views
+
+Implementation: issues two queries — `INFORMATION_SCHEMA.SCHEMATA` for sub-schemas (so empty schemas are visible), `INFORMATION_SCHEMA.TABLES WHERE table_schema = path` for relations. Python extracts only immediate children from schemata results.
 
 ### `get_stage_model(source_path, source_name=None)`
 
@@ -52,7 +54,11 @@ Return dict keys:
 
 `folder_name` = immediate parent schema of the source table.
 
-Jinja context: `source_name`, `relation_name`, `source_columns` (names in source), `target_columns` (renamed for dbt model). Template produces `source_col as target_col` pairs.
+Jinja context: `source_name`, `relation_name`, `source_columns` (names in source), `target_columns` (snake_case names for dbt model; `None` = skeleton mode, use source names). Template structure:
+- `source` CTE: explicit `SELECT source_columns FROM {{ source(...) }}`
+- `renamed` CTE: `source_col as target_col` for every column (always, even when names match)
+- `final` CTE: explicit `SELECT target_columns FROM renamed`
+- query: `select * from final`
 
 ### `fix_yaml(file_name)`
 
@@ -80,7 +86,7 @@ Wraps `dbt-core` for DB connectivity using internal dbt APIs (not guaranteed sta
 
 - `get_connection()`: returns DB connection
 - `execute_sql(sql: str)`: executes SQL, returns results in a suitable row format
-- `get_manifest()`: compiles and caches dbt manifest (singleton)
+- `get_manifest()`: returns compiled dbt manifest (two-level cache: mtime staleness check skips `dbt compile` when `target/manifest.json` is newer than all model/macro/config files; in-memory cache avoids re-reading within a server session)
 
 ### `DBSchema`
 
@@ -91,7 +97,7 @@ Schema introspection. Uses a `DbtWrapper` instance for all DB calls.
 
 ### `StageModelRenderer`
 
-Renders staging model SQL from a Jinja template. `__init__(database, schema, relation)` — caller parses these from `source_path`. Populates Jinja context and renders SQL.
+Renders staging model SQL from a Jinja template. `__init__(source_name, relation_name, columns)`. Computes snake_case `target_columns` from source column names. Passes `source_columns` and `target_columns` to the template; `zip` is added to the Jinja environment so the template can pair them. If `target_columns` is `None` the template falls back to `source_columns` (skeleton mode).
 
 ## Memory
 
